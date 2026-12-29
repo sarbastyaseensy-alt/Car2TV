@@ -99,7 +99,8 @@ final class PlaybackController: ObservableObject {
         // Resume saved progress for non-live VOD content.
         if !channel.isLive, let saved = LibraryStore.shared.progress(for: channel.id), saved.positionSeconds > 5 {
             let resumeTime = CMTime(seconds: saved.positionSeconds, preferredTimescale: 600)
-            player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .seconds(2))
+            let toleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+            player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: toleranceAfter)
         }
 
         player.play()
