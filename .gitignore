@@ -1,0 +1,25 @@
+# Xcode / XcodeGen
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+dist/
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.moved-aside
+*.xcuserdatad
+*.xccheckout
+*.xcscmblueprint
+
+# macOS
+.DS_Store
+
+# SwiftPM
+.build/
+.swiftpm/
+
+# Android scaffold
+android-auto-scaffold/build/
+.gradle/
+local.properties

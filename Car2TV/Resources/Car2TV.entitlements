@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Official Apple CarPlay Entitlements
+	  ===================================
+	  These keys MUST be approved by Apple and included in your provisioning profile
+	  (https://developer.apple.com/carplay/). Replace the App Group ID with your own
+	  registered group ID when signing in Xcode.
+
+	  - com.apple.developer.carplay-video (iOS 27+): Enables CarPlay video browsing UI
+	    and parked video playback via AirPlay in supported vehicles.
+	  - com.apple.developer.carplay-audio: Allows the app to also appear on CarPlay
+	    head units that do not support video-in-car (audio-only fallback).
+
+	  NOTE: iOS Simulator builds cannot carry CarPlay entitlements; test on a real
+	  device with an approved provisioning profile or Device Hub CarPlay Simulator.
+	-->
+	<key>com.apple.developer.carplay-video</key>
+	<true/>
+	<key>com.apple.developer.carplay-audio</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.example.car2tv</string>
+	</array>
+</dict>
+</plist>
