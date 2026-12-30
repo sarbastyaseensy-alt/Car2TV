@@ -43,20 +43,44 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             clean build
 
-      - name: Package unsigned IPA
+      - name: Verify generated Info.plist files
         run: |
-          mkdir -p dist/Payload
+          APP_PLIST="build/Build/Products/Release-iphoneos/Car2TV.app/Info.plist"
+          EXT_PLIST="build/Build/Products/Release-iphoneos/Car2TV.app/PlugIns/Car2TVBroadcastExtension.appex/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$EXT_PLIST"
+          echo "Verified main app and extension Info.plist files."
+
+      - name: Package IPAs (sideload + full)
+        run: |
           APP_PATH="build/Build/Products/Release-iphoneos/Car2TV.app"
           test -d "$APP_PATH"
-          cp -R "$APP_PATH" dist/Payload/
-          cd dist
-          zip -r9 ../Car2TV-unsigned.ipa Payload
-          cd ..
-          ls -lh Car2TV-unsigned.ipa
 
-      - name: Upload Car2TV-unsigned.ipa artifact
+          # 1. Full unsigned IPA (includes ReplayKit Broadcast Extension)
+          rm -rf dist-full && mkdir -p dist-full/Payload
+          cp -R "$APP_PATH" dist-full/Payload/
+          (cd dist-full && zip -r9 ../Car2TV-full-unsigned.ipa Payload)
+
+          # 2. Clean sideload IPA (removes PlugIns/ so Feather/Sideloadly/AltStore sign cleanly)
+          rm -rf dist-sideload && mkdir -p dist-sideload/Payload
+          cp -R "$APP_PATH" dist-sideload/Payload/
+          rm -rf dist-sideload/Payload/Car2TV.app/PlugIns
+          (cd dist-sideload && zip -r9 ../Car2TV-sideload.ipa Payload)
+
+          ls -lh Car2TV-sideload.ipa Car2TV-full-unsigned.ipa
+
+      - name: Upload Car2TV-sideload.ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Car2TV-unsigned-ipa
-          path: Car2TV-unsigned.ipa
-          retention-days: 14
+          name: Car2TV-sideload-ipa
+          path: Car2TV-sideload.ipa
+          retention-days: 30
+
+      - name: Upload Car2TV-full-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Car2TV-full-unsigned-ipa
+          path: Car2TV-full-unsigned.ipa
+          retention-days: 30
