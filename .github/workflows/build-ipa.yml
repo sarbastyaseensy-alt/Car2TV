@@ -50,6 +50,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$APP_PLIST"
           /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP_PLIST"
           /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes" "$APP_PLIST"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$EXT_PLIST"
           echo "Verified main app and extension Info.plist files."
 

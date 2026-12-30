@@ -6,13 +6,14 @@ struct ImportPlaylistSheet: View {
     @EnvironmentObject private var library: LibraryStore
 
     enum ImportMode: String, CaseIterable, Identifiable {
+        case file = "File"
         case url = "URL"
-        case paste = "Paste M3U"
-        case direct = "Single Stream"
+        case paste = "Paste"
+        case direct = "Stream"
         var id: String { rawValue }
     }
 
-    @State private var mode: ImportMode = .url
+    @State private var mode: ImportMode = .file
     @State private var playlistName = ""
     @State private var urlText = ""
     @State private var pastedText = ""
@@ -30,13 +31,53 @@ struct ImportPlaylistSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: mode) { _, _ in
+                        localError = nil
+                        library.clearStatus()
+                    }
                 }
 
                 switch mode {
+                case .file:
+                    Section("Upload M3U / M3U8 File") {
+                        Button {
+                            localError = nil
+                            library.clearStatus()
+                            showFileImporter = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "doc.badge.plus")
+                                    .font(.title2)
+                                    .foregroundStyle(CarTheme.accent)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Choose .m3u / .m3u8 File")
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    Text("Select from Files, iCloud Drive, or Downloads")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if library.isImporting {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        .disabled(library.isImporting)
+
+                        Text("Tip: You can also tap an .m3u file in Files, Telegram, or WhatsApp and choose Share → Car2TV.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 case .url:
-                    Section("Playlist URL (M3U / M3U8)") {
+                    Section("Playlist URL (M3U / M3U8 / Xtream)") {
                         TextField("Playlist Name (optional)", text: $playlistName)
-                        TextField("https://example.com/playlist.m3u", text: $urlText)
+                        TextField("http:// or https://example.com/playlist.m3u", text: $urlText)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -52,26 +93,26 @@ struct ImportPlaylistSheet: View {
                     Section("Direct Video / HLS Link") {
                         TextField("Channel Name", text: $playlistName)
                         TextField("Category", text: $categoryName)
-                        TextField("https://example.com/live.m3u8", text: $urlText)
+                        TextField("http:// or https://example.com/live.m3u8", text: $urlText)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
                 }
 
-                Section {
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label("Choose Local .m3u / .m3u8 File", systemImage: "doc.badge.plus")
-                    }
-                }
-
                 if let error = localError ?? library.lastErrorMessage {
-                    Section {
+                    Section("Import Error") {
                         Text(error)
                             .font(.caption)
                             .foregroundStyle(CarTheme.liveRed)
+                    }
+                }
+
+                if let success = library.lastSuccessMessage {
+                    Section {
+                        Label(success, systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(CarTheme.success)
                     }
                 }
 
@@ -91,30 +132,36 @@ struct ImportPlaylistSheet: View {
                     if library.isImporting {
                         ProgressView()
                     } else {
-                        Button("Import") { performImport() }
-                            .fontWeight(.semibold)
+                        Button(mode == .file ? "Browse" : "Import") {
+                            performImport()
+                        }
+                        .fontWeight(.semibold)
                     }
                 }
             }
+            .onAppear {
+                localError = nil
+                library.clearStatus()
+            }
             .fileImporter(
                 isPresented: $showFileImporter,
-                allowedContentTypes: [
-                    UTType(filenameExtension: "m3u") ?? .plainText,
-                    UTType(filenameExtension: "m3u8") ?? .plainText,
-                    .plainText
-                ],
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
                     guard let fileURL = urls.first else { return }
-                    if library.importPlaylist(fileURL: fileURL) {
-                        dismiss()
-                    } else {
-                        localError = library.lastErrorMessage
+                    localError = nil
+                    Task {
+                        let ok = await library.importPlaylist(fileURL: fileURL)
+                        if ok {
+                            dismiss()
+                        } else {
+                            localError = library.lastErrorMessage
+                        }
                     }
                 case .failure(let error):
-                    localError = error.localizedDescription
+                    localError = "File picker error: \(error.localizedDescription)"
                 }
             }
         }
@@ -123,7 +170,11 @@ struct ImportPlaylistSheet: View {
 
     private func performImport() {
         localError = nil
+        library.clearStatus()
+
         switch mode {
+        case .file:
+            showFileImporter = true
         case .url:
             Task {
                 let ok = await library.importPlaylist(fromURLString: urlText, name: playlistName)
@@ -134,10 +185,13 @@ struct ImportPlaylistSheet: View {
                 }
             }
         case .paste:
-            if library.importPlaylist(rawText: pastedText, name: playlistName) {
-                dismiss()
-            } else {
-                localError = library.lastErrorMessage
+            Task {
+                let ok = await library.importPlaylistAsync(rawText: pastedText, name: playlistName)
+                if ok {
+                    dismiss()
+                } else {
+                    localError = library.lastErrorMessage
+                }
             }
         case .direct:
             if library.addDirectStream(name: playlistName, urlString: urlText, category: categoryName) {

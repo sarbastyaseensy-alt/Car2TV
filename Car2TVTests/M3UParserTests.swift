@@ -29,6 +29,36 @@ final class M3UParserTests: XCTestCase {
         XCTAssertFalse(channels[1].isLive)
     }
 
+    func testParsesPipeHeadersSingleQuotesAndPlainHTTP() throws {
+        let sample = """
+        #EXTM3U
+        #EXTINF:-1 group-title='Sports' tvg-id=sport.1,Football HD
+        http://iptv.example.com:8080/live/user/pass/1234.ts|User-Agent=VLC/3.0&Referer=http://iptv.example.com/
+        """
+        let channels = try M3UParser.parse(sample)
+        XCTAssertEqual(channels.count, 1)
+        XCTAssertEqual(channels[0].groupTitle, "Sports")
+        XCTAssertEqual(channels[0].tvgID, "sport.1")
+        XCTAssertEqual(channels[0].streamURL.absoluteString, "http://iptv.example.com:8080/live/user/pass/1234.ts")
+        XCTAssertEqual(channels[0].userAgent, "VLC/3.0")
+        XCTAssertEqual(channels[0].referrer, "http://iptv.example.com/")
+    }
+
+    func testDecodesUTF16WithBOM() throws {
+        let m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"News\",UTF16 Channel\nhttps://example.com/utf16.m3u8\n"
+        var data = Data([0xFF, 0xFE])
+        data.append(m3u.data(using: .utf16LittleEndian)!)
+        let decoded = try XCTUnwrap(M3UParser.decodeText(from: data))
+        let channels = try M3UParser.parse(decoded)
+        XCTAssertEqual(channels.count, 1)
+        XCTAssertEqual(channels[0].name, "UTF16 Channel")
+    }
+
+    func testDetectsHTMLResponse() {
+        XCTAssertTrue(M3UParser.looksLikeHTML("<!DOCTYPE html><html><body>Login</body></html>"))
+        XCTAssertFalse(M3UParser.looksLikeHTML("#EXTM3U\n#EXTINF:-1,Test\nhttps://example.com/a.m3u8"))
+    }
+
     func testIgnoresHLSMediaPlaylistSegments() throws {
         let hls = """
         #EXTM3U

@@ -6,7 +6,9 @@ import Combine
 final class LibraryStore: ObservableObject {
     static let shared = LibraryStore()
 
-    @Published private(set) var playlists: [Playlist] = []
+    @Published private(set) var playlists: [Playlist] = [] {
+        didSet { rebuildIndex() }
+    }
     @Published private(set) var favoriteIDs: Set<String> = []
     @Published private(set) var recentIDs: [String] = []
     @Published private(set) var shortcuts: [WebShortcut] = []
@@ -14,11 +16,15 @@ final class LibraryStore: ObservableObject {
 
     @Published var isImporting: Bool = false
     @Published var lastErrorMessage: String?
+    @Published var lastSuccessMessage: String?
+
+    private var cachedAllChannels: [Channel] = []
+    private var cachedChannelsByID: [String: Channel] = [:]
+    private var cachedCategories: [String] = []
 
     private let maxRecents = 30
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
@@ -48,44 +54,58 @@ final class LibraryStore: ObservableObject {
             shortcuts = WebShortcut.defaults
             save(shortcuts, to: Car2TVConstants.SharedKeys.shortcutsFile)
         }
+        rebuildIndex()
     }
 
-    // MARK: - Computed Collections
+    // MARK: - Computed / Cached Collections
 
-    var allChannels: [Channel] {
-        var seen = Set<String>()
-        var result: [Channel] = []
-        for playlist in playlists {
-            for channel in playlist.channels where seen.insert(channel.id).inserted {
-                result.append(channel)
-            }
-        }
-        return result
-    }
-
-    var categories: [String] {
-        let unique = Set(allChannels.map(\.groupTitle))
-        return unique.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
+    var allChannels: [Channel] { cachedAllChannels }
+    var categories: [String] { cachedCategories }
 
     var favoriteChannels: [Channel] {
-        allChannels.filter { favoriteIDs.contains($0.id) }
+        cachedAllChannels.filter { favoriteIDs.contains($0.id) }
     }
 
     var recentChannels: [Channel] {
-        let byID = Dictionary(uniqueKeysWithValues: allChannels.map { ($0.id, $0) })
-        return recentIDs.compactMap { byID[$0] }
+        recentIDs.compactMap { cachedChannelsByID[$0] }
     }
 
     func channels(inCategory category: String?, matching query: String = "") -> [Channel] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allChannels.filter { channel in
-            let matchesCategory = (category == nil || category == "All" || channel.groupTitle == category)
-            guard matchesCategory else { return false }
+        let wantsAllCategories = (category == nil || category == "All")
+        if wantsAllCategories && trimmed.isEmpty {
+            return cachedAllChannels
+        }
+        return cachedAllChannels.filter { channel in
+            if !wantsAllCategories && channel.groupTitle != category {
+                return false
+            }
             guard !trimmed.isEmpty else { return true }
             return channel.name.lowercased().contains(trimmed)
                 || channel.groupTitle.lowercased().contains(trimmed)
         }
+    }
+
+    private func rebuildIndex() {
+        var seen = Set<String>()
+        var all: [Channel] = []
+        var byID: [String: Channel] = [:]
+        var cats = Set<String>()
+        for playlist in playlists {
+            for channel in playlist.channels where seen.insert(channel.id).inserted {
+                all.append(channel)
+                byID[channel.id] = channel
+                cats.insert(channel.groupTitle)
+            }
+        }
+        cachedAllChannels = all
+        cachedChannelsByID = byID
+        cachedCategories = cats.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    func clearStatus() {
+        lastErrorMessage = nil
+        lastSuccessMessage = nil
     }
 
     // MARK: - Favorites & Recents
@@ -129,6 +149,7 @@ final class LibraryStore: ObservableObject {
     // MARK: - Playlists
 
     func importPlaylist(fromURLString urlString: String, name: String? = nil) async -> Bool {
+        clearStatus()
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = M3UParser.validatedStreamURL(from: trimmed) else {
             lastErrorMessage = M3UParserError.invalidURL.errorDescription
@@ -136,13 +157,53 @@ final class LibraryStore: ObservableObject {
         }
 
         isImporting = true
-        lastErrorMessage = nil
         defer { isImporting = false }
 
         do {
             let playlist = try await M3UParser.fetchPlaylist(from: url, name: name)
             playlists.insert(playlist, at: 0)
             save(playlists, to: Car2TVConstants.SharedKeys.playlistsFile)
+            lastSuccessMessage = "Imported \(playlist.channels.count) \(playlist.channels.count == 1 ? "channel" : "channels") from \"\(playlist.name)\"."
+            return true
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func importPlaylistAsync(rawText: String, name: String) async -> Bool {
+        clearStatus()
+        isImporting = true
+        defer { isImporting = false }
+
+        let playlistID = UUID()
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let channels = try await Task.detached(priority: .userInitiated) {
+                try M3UParser.parse(rawText, playlistID: playlistID)
+            }.value
+
+            guard !channels.isEmpty else {
+                let firstLine = rawText
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .components(separatedBy: .newlines)
+                    .first ?? "(empty)"
+                lastErrorMessage = "No valid http/https stream entries found. File starts with: \(firstLine.prefix(80))"
+                return false
+            }
+
+            let finalName = title.isEmpty ? "Imported Playlist" : title
+            let playlist = Playlist(
+                id: playlistID,
+                name: finalName,
+                sourceURL: nil,
+                isBuiltIn: false,
+                lastUpdated: Date(),
+                channels: channels
+            )
+            playlists.insert(playlist, at: 0)
+            save(playlists, to: Car2TVConstants.SharedKeys.playlistsFile)
+            lastSuccessMessage = "Imported \(channels.count) \(channels.count == 1 ? "channel" : "channels") from \"\(finalName)\"."
             return true
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -152,7 +213,7 @@ final class LibraryStore: ObservableObject {
 
     @discardableResult
     func importPlaylist(rawText: String, name: String) -> Bool {
-        lastErrorMessage = nil
+        clearStatus()
         do {
             let id = UUID()
             let channels = try M3UParser.parse(rawText, playlistID: id)
@@ -161,9 +222,10 @@ final class LibraryStore: ObservableObject {
                 return false
             }
             let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalName = title.isEmpty ? "Pasted Playlist" : title
             let playlist = Playlist(
                 id: id,
-                name: title.isEmpty ? "Pasted Playlist" : title,
+                name: finalName,
                 sourceURL: nil,
                 isBuiltIn: false,
                 lastUpdated: Date(),
@@ -171,6 +233,7 @@ final class LibraryStore: ObservableObject {
             )
             playlists.insert(playlist, at: 0)
             save(playlists, to: Car2TVConstants.SharedKeys.playlistsFile)
+            lastSuccessMessage = "Imported \(channels.count) \(channels.count == 1 ? "channel" : "channels") from \"\(finalName)\"."
             return true
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -178,26 +241,82 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func importPlaylist(fileURL: URL) -> Bool {
-        let scoped = fileURL.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { fileURL.stopAccessingSecurityScopedResource() }
-        }
+    /// Reads an `.m3u` / `.m3u8` / `.txt` file safely from Files, iCloud Drive, Telegram, WhatsApp,
+    /// or "Open in Car2TV" using security-scoped access + NSFileCoordinator + multi-encoding decoding.
+    func importPlaylist(fileURL: URL) async -> Bool {
+        clearStatus()
+        isImporting = true
+        defer { isImporting = false }
+
         do {
-            let data = try Data(contentsOf: fileURL)
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Self.readDataSafely(from: fileURL)
+            }.value
+
+            guard !data.isEmpty else {
+                lastErrorMessage = "The selected file is empty (0 bytes). Make sure it finished downloading."
+                return false
+            }
+
+            guard let text = M3UParser.decodeText(from: data) else {
                 lastErrorMessage = M3UParserError.decodingFailure.errorDescription
                 return false
             }
-            let name = fileURL.deletingPathExtension().lastPathComponent
-            return importPlaylist(rawText: text, name: name)
+
+            let rawName = fileURL.deletingPathExtension().lastPathComponent
+            let name = rawName.isEmpty ? fileURL.lastPathComponent : rawName
+            return await importPlaylistAsync(rawText: text, name: name)
         } catch {
-            lastErrorMessage = "Could not read file: \(error.localizedDescription)"
+            lastErrorMessage = "Could not read file (\(fileURL.lastPathComponent)): \(error.localizedDescription)"
             return false
         }
     }
 
+    nonisolated private static func readDataSafely(from url: URL) throws -> Data {
+        let didStartAccessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        // First try coordinated read (required for iCloud Drive & third-party file providers).
+        var coordinatorError: NSError?
+        var readResult: Result<Data, Error>?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinatorError) { coordinatedURL in
+            do {
+                let data = try Data(contentsOf: coordinatedURL, options: [.mappedIfSafe])
+                readResult = .success(data)
+            } catch {
+                // Fallback: copy into a temporary location and read locally.
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("car2tv_import_\(UUID().uuidString)_\(coordinatedURL.lastPathComponent)")
+                do {
+                    if FileManager.default.fileExists(atPath: tempURL.path) {
+                        try FileManager.default.removeItem(at: tempURL)
+                    }
+                    try FileManager.default.copyItem(at: coordinatedURL, to: tempURL)
+                    let data = try Data(contentsOf: tempURL)
+                    try? FileManager.default.removeItem(at: tempURL)
+                    readResult = .success(data)
+                } catch {
+                    readResult = .failure(error)
+                }
+            }
+        }
+
+        if let readResult {
+            return try readResult.get()
+        }
+        if let coordinatorError {
+            throw coordinatorError
+        }
+        return try Data(contentsOf: url)
+    }
+
     func addDirectStream(name: String, urlString: String, category: String = "Direct Streams") -> Bool {
+        clearStatus()
         guard let url = M3UParser.validatedStreamURL(from: urlString) else {
             lastErrorMessage = M3UParserError.invalidURL.errorDescription
             return false
@@ -220,12 +339,14 @@ final class LibraryStore: ObservableObject {
             playlists.insert(playlist, at: 0)
         }
         save(playlists, to: Car2TVConstants.SharedKeys.playlistsFile)
+        lastSuccessMessage = "Added \"\(channel.name)\"."
         return true
     }
 
     func refreshPlaylist(_ playlist: Playlist) async {
         guard let url = playlist.sourceURL,
               let index = playlists.firstIndex(where: { $0.id == playlist.id }) else { return }
+        clearStatus()
         isImporting = true
         defer { isImporting = false }
         do {
@@ -233,6 +354,7 @@ final class LibraryStore: ObservableObject {
             playlists[index].channels = updated.channels
             playlists[index].lastUpdated = Date()
             save(playlists, to: Car2TVConstants.SharedKeys.playlistsFile)
+            lastSuccessMessage = "Refreshed \"\(playlist.name)\" (\(updated.channels.count) channels)."
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -252,6 +374,7 @@ final class LibraryStore: ObservableObject {
     // MARK: - Shortcuts
 
     func addShortcut(title: String, subtitle: String, urlString: String, systemImage: String = "globe") -> Bool {
+        clearStatus()
         guard let url = M3UParser.validatedStreamURL(from: urlString) else {
             lastErrorMessage = "Shortcut URL must start with http:// or https://."
             return false

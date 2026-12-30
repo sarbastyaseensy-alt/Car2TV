@@ -58,6 +58,20 @@ struct SettingsView: View {
                     }
                 }
 
+                if let err = library.lastErrorMessage {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(CarTheme.liveRed)
+                    }
+                } else if let ok = library.lastSuccessMessage {
+                    Section {
+                        Label(ok, systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(CarTheme.success)
+                    }
+                }
+
                 Section("CarPlay Entitlement Checklist") {
                     checklistRow(
                         title: "com.apple.developer.carplay-video",
